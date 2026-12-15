@@ -3935,25 +3935,73 @@ async function fetchUSData() {
       }
     }
   }
-  // Read the latest SOX quote directly; static hosting may deploy behind Actions.
-  delete usData.SOX;
-  for (const source of [
-    'https://raw.githubusercontent.com/1581599248-bit/us-a-radar/main/sox.json',
-    '/sox.json'
-  ]) {
-    try {
-      const response = await fetch(source + '?t=' + Date.now(), {
-        cache: 'no-store', signal: AbortSignal.timeout(8000)
-      });
-      if (!response.ok) throw new Error('SOX data unavailable');
-      const sox = await response.json();
-      if (sox.symbol !== 'SOX' || sox.date !== usQuoteDate ||
-          !Number.isFinite(sox.close) || sox.close <= 0 ||
-          !Number.isFinite(sox.changePercent)) continue;
-      usData.SOX = {price: sox.close, chg: sox.changePercent};
-      break;
-    } catch (err) { console.warn('SOX quote refresh failed', err); }
-  }
+}
+
+// SOX refreshes separately so a cold backend cannot block the other indices.
+const soxKey = 'radar.sox.v2';
+const soxZone = new Intl.DateTimeFormat('sv-SE', {
+  timeZone:'America/New_York', year:'numeric', month:'2-digit', day:'2-digit',
+  hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+});
+function acceptSox(q) {
+  if (!q || q.symbol !== 'SOX' || !/^\d{4}-\d{2}-\d{2}$/.test(q.date) ||
+      !Number.isFinite(q.close) || q.close <= 0 || !Number.isFinite(q.changePercent) ||
+      Math.abs(q.changePercent) >= 30) return;
+  const stamp = q.quoteTime || q.asOf;
+  const time = Date.parse(stamp || q.updatedAt);
+  if (!Number.isFinite(time) || time > Date.now()+90000 ||
+      (stamp && !soxZone.format(time).startsWith(q.date))) return;
+  const old = usData.SOX;
+  if (old && (old.date > q.date || (old.date === q.date &&
+      (old.live !== !!stamp ? old.live : old.time >= time)))) return;
+  usData.SOX = {price:q.close,chg:q.changePercent,date:q.date,time,live:!!stamp,
+    source:['CNBC','Sina','Yahoo'].includes(q.source) ? q.source : '快照'};
+  try { localStorage.setItem(soxKey,JSON.stringify(q)); } catch {}
+  paintSox();
+}
+function paintSox() {
+  const el = document.getElementById('soxChange');
+  const q = usData.SOX;
+  if (!el || !q) return;
+  const now = soxZone.format(Date.now());
+  const trading = now.slice(0,10) === q.date && now.slice(-5) >= '09:30' && now.slice(-5) < '16:05';
+  const label = (usQuoteDate && q.date !== usQuoteDate) || (!usQuoteDate && !now.startsWith(q.date))
+    ? q.date.slice(5) + ' 快照 ' : !q.live || (trading && Date.now()-q.time > 180000) ? '缓存 ' : '';
+  el.textContent = label + (q.chg > 0 ? '▲ ' : q.chg < 0 ? '▼ ' : '— ') + fmtChg(q.chg);
+  el.className = 'chg ' + (q.chg > 0 ? 'up' : q.chg < 0 ? 'down' : '');
+  el.title = q.source + ' · ' + q.price + ' · ' + (q.live ? soxZone.format(q.time)+' ET' : q.date);
+}
+async function readSox(url, ms, cnbc=false) {
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(),ms);
+  try {
+    const r = await fetch(url,{cache:'no-store',signal:controller.signal});
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!cnbc) return acceptSox(data);
+    const q = data.FormattedQuoteResult.FormattedQuote[0];
+    if (q.symbol !== '.SOX' || q.type !== 'INDEX' || q.code !== 0) return;
+    const price = Number(String(q.last).replace(/,/g,''));
+    const prev = Number(String(q.previous_day_closing).replace(/,/g,''));
+    const stamp = q.last_time.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
+    acceptSox({symbol:'SOX',date:stamp.slice(0,10),quoteTime:stamp,source:'CNBC',
+      close:price,changePercent:(price/prev-1)*100});
+  } catch {} finally { clearTimeout(timer); }
+}
+let soxPending = false;
+async function refreshSox() {
+  paintSox();
+  if (soxPending) return;
+  soxPending = true;
+  try {
+    await Promise.all([
+      (!usData.SOX || Date.now()-usData.SOX.time > 180000)
+        ? Promise.all([readSox('/sox.json',15000),
+          readSox('https://raw.githubusercontent.com/1581599248-bit/us-a-radar/main/sox.json',18000)]) : null,
+      readSox('https://us-a-radar.onrender.com/api/sox',22000),
+      readSox('https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=.SOX&requestMethod=itv&output=json',15000,true)
+    ]);
+  } finally { soxPending = false; }
 }
 
 async function fetchAData() {
@@ -4026,9 +4074,10 @@ function render() {
     const aCls = aChg > 0 ? 'up' : aChg < 0 ? 'down' : '';
     const aArr = aChg > 0 ? '▲' : aChg < 0 ? '▼' : '—';
     const aText = aChg === null ? 'A股昨日 数据暂缺' : aChg === 0 ? 'A股昨日 — 0.00%' : 'A股昨日 ' + aArr + fmtChg(aChg);
-    return '<div class="index-card"><div class="pair">' + idx.usName + '<span class="pair-arrow" aria-label="双向映射">↔️</span>' + idx.aLabel + '</div><div class="name">' + idx.usLabel + ' / ' + idx.aLabel + '</div><div class="chg ' + cls + '">' + (uChg === null ? '数据暂缺' : arr + ' ' + fmtChg(uChg)) + '</div><div class="a-chg ' + aCls + '">' + aText + '</div></div>';
+    return '<div class="index-card"><div class="pair">' + idx.usName + '<span class="pair-arrow" aria-label="双向映射">↔️</span>' + idx.aLabel + '</div><div class="name">' + idx.usLabel + ' / ' + idx.aLabel + '</div><div ' + (idx.usTicker === 'SOX' ? 'id="soxChange" ' : '') + 'class="chg ' + cls + '">' + (uChg === null ? '数据暂缺' : arr + ' ' + fmtChg(uChg)) + '</div><div class="a-chg ' + aCls + '">' + aText + '</div></div>';
   }).join('');
   document.getElementById('indexBar').innerHTML = idxHtml;
+  paintSox();
 
   const sectors = [];
   for (const sector of SECTORS) {
@@ -4127,6 +4176,10 @@ function doExport() {
   });
 }
 
+try { acceptSox(JSON.parse(localStorage.getItem(soxKey))); } catch {}
+refreshSox();
+setInterval(refreshSox,30000);
+document.addEventListener('visibilitychange',()=>{ if (!document.hidden) refreshSox(); });
 loadData();setInterval(loadData, 30000);
 
 </script>

@@ -3955,7 +3955,7 @@ function acceptSox(q) {
   if (old && (old.date > q.date || (old.date === q.date &&
       (old.live !== !!stamp ? old.live : old.time >= time)))) return;
   usData.SOX = {price:q.close,chg:q.changePercent,date:q.date,time,live:!!stamp,
-    source:['CNBC','Sina','Yahoo'].includes(q.source) ? q.source : '快照'};
+    source:['CNBC','Sina','Yahoo','sina','yahoo','nasdaq'].includes(q.source) ? q.source : '快照'};
   try { localStorage.setItem(soxKey,JSON.stringify(q)); } catch {}
   paintSox();
 }
@@ -3964,9 +3964,12 @@ function paintSox() {
   const q = usData.SOX;
   if (!el || !q) return;
   const now = soxZone.format(Date.now());
-  const trading = now.slice(0,10) === q.date && now.slice(-5) >= '09:30' && now.slice(-5) < '16:05';
+  const clock = soxZone.format(q.time).slice(-5);
+  const stale = Date.now()-q.time > 180000 && clock < '16:00';
+  const name = el.previousElementSibling;
+  if (name && q.live) name.textContent = '费城半导体 · 美东 ' + clock;
   const label = (usQuoteDate && q.date !== usQuoteDate) || (!usQuoteDate && !now.startsWith(q.date))
-    ? q.date.slice(5) + ' 快照 ' : !q.live || (trading && Date.now()-q.time > 180000) ? '缓存 ' : '';
+    ? q.date.slice(5) + ' 快照 ' : !q.live || stale ? '缓存 ' : '';
   el.textContent = label + (q.chg > 0 ? '▲ ' : q.chg < 0 ? '▼ ' : '— ') + fmtChg(q.chg);
   el.className = 'chg ' + (q.chg > 0 ? 'up' : q.chg < 0 ? 'down' : '');
   el.title = q.source + ' · ' + q.price + ' · ' + (q.live ? soxZone.format(q.time)+' ET' : q.date);
@@ -3975,7 +3978,7 @@ async function readSox(url, ms, cnbc=false) {
   const controller = new AbortController();
   const timer = setTimeout(()=>controller.abort(),ms);
   try {
-    const r = await fetch(url,{cache:'no-store',signal:controller.signal});
+    const r = await fetch(cnbc ? url : url+'?t='+Date.now(),{cache:'no-store',signal:controller.signal});
     if (!r.ok) return;
     const data = await r.json();
     if (!cnbc) return acceptSox(data);

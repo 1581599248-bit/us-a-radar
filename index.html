@@ -15,14 +15,12 @@ body{font-size:8px;line-height:1;color:#1a1a1a;}
 .page-header .time-bar{font-size:8px;margin-top:1px;opacity:0.9;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;}
 .page-header .time-bar span{background:rgba(255,255,255,0.18);padding:1px 4px;border-radius:1px;}
 .index-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;padding:2px 4px;background:#fafafa;border-bottom:1px solid #e0e0e0;}
-.index-card{border:1px solid #e0e0e0;background:#fff;padding:3px 2px;text-align:center;min-width:0;display:grid;grid-template-rows:14px 12px 14px 12px;align-items:center;justify-items:center;}
-.index-card .pair{font-size:8px;font-weight:700;color:#b71c1c;line-height:1;white-space:nowrap;}
-.index-card .pair .pair-arrow{display:inline-block;font-size:8px;line-height:1;vertical-align:0;margin:0 2px;}
+.index-card{border:1px solid #e0e0e0;background:#fff;padding:3px 2px;text-align:center;min-width:0;display:grid;grid-template-rows:14px 12px 14px;align-items:center;justify-items:center;}
+.index-card .ticker{font-size:8px;font-weight:700;color:#b71c1c;line-height:1;white-space:nowrap;}
 .index-card .name{font-size:7px;color:#616161;line-height:1;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;}
 .index-card .chg{font-size:8px;font-weight:700;line-height:1;white-space:nowrap;}
 .index-card .chg.up{color:#c62828;}
 .index-card .chg.down{color:#2e7d32;}
-.index-card .a-chg{font-size:7px;color:#757575;line-height:1;white-space:nowrap;}
 .summary-strip{display:flex;gap:2px;padding:2px 4px;background:#fff;border-bottom:1px solid #e0e0e0;font-size:8px;justify-content:center;flex-wrap:wrap;}
 .summary-strip .chip{padding:1px 3px;border:1px solid #ddd;background:#fff;white-space:nowrap;border-radius:1px;}
 .summary-strip .chip.up{color:#c62828;border-color:#ffcdd2;background:#ffebee;}
@@ -3881,18 +3879,15 @@ const SECTORS = [
 ];
 
 const INDEX_CONFIG = [
-{usTicker:"usIXIC",usName:"NASDAQ",usLabel:"纳斯达克",aCode:"sz399006",aName:"创业板指",aLabel:"创业板"},
-{usTicker:"SOX",usName:"SOX",usLabel:"费城半导体指数",aCode:"sh000688",aName:"科创50",aLabel:"科创50"},
-{usTicker:"usINX",usName:"SPX",usLabel:"标普500",aCode:"sh000300",aName:"沪深300",aLabel:"沪深300"},
-{usTicker:"usDJI",usName:"DJI",usLabel:"道琼斯",aCode:"sh000001",aName:"上证指数",aLabel:"上证"}
+{usTicker:"usIXIC",usName:"NASDAQ",usLabel:"纳斯达克"},
+{usTicker:"SOX",usName:"SOX",usLabel:"费城半导体指数"},
+{usTicker:"usINX",usName:"SPX",usLabel:"标普500"},
+{usTicker:"usDJI",usName:"DJI",usLabel:"道琼斯"}
 ];
 
 var usData = {};
 var aData = {};
 var usQuoteDate = '';
-var aQuoteDate = '';
-var aCloseData = {};
-var aCloseDate = '';
 
 const fmtChg = (n) => (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
 const fmtNum = (n) => n.toFixed(2);
@@ -4010,7 +4005,6 @@ async function refreshSox() {
 async function fetchAData() {
   const codes = new Set();
   for (const s of SECTORS) { for (const a of s.aTargets) codes.add(a.market.toLowerCase() + a.code); }
-  for (const idx of INDEX_CONFIG) codes.add(idx.aCode);
   const arr = [...codes];
   const BATCH = 80;
   for (let i = 0; i < arr.length; i += BATCH) {
@@ -4023,24 +4017,10 @@ async function fetchAData() {
         if (f.length >= 5 && f[3] && f[4]) {
           const price = parseFloat(f[3]), prev = parseFloat(f[4]);
           aData[c] = { price: price, name: f[1], chg: prev ? ((price - prev) / prev * 100) : 0 };
-          if (c === 'sz399006' && /^\d{8}/.test(f[30] || '')) aQuoteDate = f[30].slice(0, 4) + '-' + f[30].slice(4, 6) + '-' + f[30].slice(6, 8);
         }
       }
     }
   }
-  try {
-    const response = await fetch('/a-indices.json?t=' + Date.now(), {cache:'no-store'});
-    if (!response.ok) throw new Error('A index close unavailable');
-    const snapshot = await response.json();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(snapshot.date) && snapshot.indices &&
-        (!aQuoteDate || snapshot.date <= aQuoteDate)) {
-      aCloseDate = snapshot.date;
-      for (const idx of INDEX_CONFIG) {
-        const quote = snapshot.indices[idx.aCode];
-        if (quote && Number.isFinite(quote.changePercent)) aCloseData[idx.aCode] = {chg: quote.changePercent};
-      }
-    }
-  } catch (err) { console.warn(err); }
 }
 
 function getSectorChg(sector) {
@@ -4058,26 +4038,16 @@ function render() {
   document.getElementById('sectorGrid').style.display = '';
 
   const usDate = usQuoteDate || '日期待核实';
-  const bjTime = new Intl.DateTimeFormat('en-GB', {timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
-  const aTodayNotClosed = aQuoteDate === todayStr() && bjTime < '15:00';
-  const useAClosingSnapshot = aCloseDate && (aCloseDate === aQuoteDate || aTodayNotClosed);
-  const aDate = (useAClosingSnapshot ? aCloseDate : aQuoteDate) || '日期待核实';
-  const aIndexData = useAClosingSnapshot ? aCloseData : (aTodayNotClosed ? {} : aData);
 
   document.getElementById('subLine').textContent = '美股板块表现与A股主题关联';
-  document.getElementById('datesLine').innerHTML = '<span>美股行情 · ' + usDate + '</span><span>A股昨日 · ' + aDate + '</span>';
+  document.getElementById('datesLine').innerHTML = '<span>美股行情 · ' + usDate + '</span>';
 
   const idxHtml = INDEX_CONFIG.map(idx => {
     const u = usData[idx.usTicker.startsWith('us') ? idx.usTicker.slice(2) : idx.usTicker] || {};
-    const a = aIndexData[idx.aCode] || {};
     const uChg = Number.isFinite(u.chg) ? u.chg : null;
-    const aChg = Number.isFinite(a.chg) ? (Math.abs(a.chg) < 0.005 ? 0 : a.chg) : null;
     const cls = uChg > 0 ? 'up' : uChg < 0 ? 'down' : '';
     const arr = uChg > 0 ? '▲' : uChg < 0 ? '▼' : '—';
-    const aCls = aChg > 0 ? 'up' : aChg < 0 ? 'down' : '';
-    const aArr = aChg > 0 ? '▲' : aChg < 0 ? '▼' : '—';
-    const aText = aChg === null ? 'A股昨日 数据暂缺' : aChg === 0 ? 'A股昨日 — 0.00%' : 'A股昨日 ' + aArr + fmtChg(aChg);
-    return '<div class="index-card"><div class="pair">' + idx.usName + '<span class="pair-arrow" aria-label="双向映射">↔️</span>' + idx.aLabel + '</div><div class="name">' + idx.usLabel + ' / ' + idx.aLabel + '</div><div ' + (idx.usTicker === 'SOX' ? 'id="soxChange" ' : '') + 'class="chg ' + cls + '">' + (uChg === null ? '数据暂缺' : arr + ' ' + fmtChg(uChg)) + '</div><div class="a-chg ' + aCls + '">' + aText + '</div></div>';
+    return '<div class="index-card"><div class="ticker">' + idx.usName + '</div><div class="name">' + idx.usLabel + '</div><div ' + (idx.usTicker === 'SOX' ? 'id="soxChange" ' : '') + 'class="chg ' + cls + '">' + (uChg === null ? '数据暂缺' : arr + ' ' + fmtChg(uChg)) + '</div></div>';
   }).join('');
   document.getElementById('indexBar').innerHTML = idxHtml;
   paintSox();

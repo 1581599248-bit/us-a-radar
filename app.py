@@ -236,6 +236,63 @@ class Fetcher:
 
 fetcher = Fetcher()
 app = Flask(__name__)
+# SOX can be refreshed independently of scheduled static builds.
+from zoneinfo import ZoneInfo
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+_et = ZoneInfo('America/New_York')
+_sox_lock = threading.Lock()
+_sox_cache = {}
+_sox_next = 0
+
+def _sox_quote(source):
+    headers = {'User-Agent': 'Mozilla/5.0'}
+    if source == 'Sina':
+        headers['Referer'] = 'https://finance.sina.com.cn/'
+        r = requests.get('https://hq.sinajs.cn/list=gb_sox', headers=headers, timeout=5)
+        r.raise_for_status()
+        f = re.search(r'hq_str_gb_sox="([^"]+)"', r.content.decode('gb18030'))[1].split(',')
+        if '半导体' not in f[0]:
+            raise ValueError('wrong symbol')
+        stamp = datetime.strptime(f[25].rsplit(' ', 1)[0] + ' ' + f[29],
+                                  '%b %d %I:%M%p %Y').replace(tzinfo=_et)
+        price, prev = float(f[1]), float(f[26])
+    else:
+        r = requests.get('https://query1.finance.yahoo.com/v8/finance/chart/%5ESOX?interval=1m&range=1d',
+                         headers=headers, timeout=5)
+        r.raise_for_status()
+        m = r.json()['chart']['result'][0]['meta']
+        if m['symbol'] != '^SOX' or m['instrumentType'] != 'INDEX':
+            raise ValueError('wrong symbol')
+        stamp = datetime.fromtimestamp(m['regularMarketTime'], _et)
+        price, prev = float(m['regularMarketPrice']), float(m['chartPreviousClose'])
+    change = (price / prev - 1) * 100
+    if not (prev > 0 and price > 0 and -30 < change < 30 and stamp.timestamp() <= time.time()+90):
+        raise ValueError('invalid quote')
+    return dict(symbol='SOX', date=stamp.date().isoformat(), close=price,
+                changePercent=round(change, 4), quoteTime=stamp.isoformat(), source=source)
+
+@app.route('/api/sox')
+def sox_data():
+    global _sox_next, _sox_cache
+    with _sox_lock:
+        if time.monotonic() >= _sox_next:
+            with ThreadPoolExecutor(2) as pool:
+                jobs = {pool.submit(_sox_quote, s): s for s in ('Sina','Yahoo')}
+                for job in as_completed(jobs):
+                    try:
+                        q = job.result()
+                        if q['quoteTime'] >= _sox_cache.get('quoteTime', ''):
+                            _sox_cache = q
+                    except Exception as exc:
+                        app.logger.warning('SOX %s unavailable: %s', jobs[job], type(exc).__name__)
+            _sox_next = time.monotonic() + 15
+        response = jsonify(_sox_cache)
+        response.status_code = 200 if _sox_cache else 503
+        response.headers['Access-Control-Allow-Origin'] = 'https://us-a-radar-3.onrender.com'
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
 
 @app.route("/")
 def index():

@@ -34,7 +34,12 @@ jobs:
                 git config user.name 'github-actions[bot]'
                 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
                 git add sox.json
-                git commit -m 'Update SOX index quote'
+                # The browser reads snapshots directly. Deploy only the closing snapshot.
+                message='Update SOX index quote [skip render]'
+                if [[ "$(TZ=America/New_York date +%H%M)" > "1559" ]]; then
+                  message='Update SOX closing snapshot'
+                fi
+                git commit -m "$message"
                 for attempt in 1 2 3 4; do
                   if git pull --rebase origin "${GITHUB_REF_NAME}" && git push; then
                     break
